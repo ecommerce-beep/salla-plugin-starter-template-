@@ -1,0 +1,63 @@
+{
+  "name": "salla-app-starter",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "setup:env": "tsx scripts/setup-env.ts",
+    "postinstall": "prisma generate",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:watch": "vitest",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:migrate:status": "prisma migrate status",
+    "db:studio": "prisma studio",
+    "doctor": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/doctor.ts",
+    "worker": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/worker.ts",
+    "jobs:run-once": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/worker.ts --once",
+    "keys:generate": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/keys.ts generate",
+    "keys:rotate": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/keys.ts rotate",
+    "dev:login-link": "tsx --tsconfig tsconfig.json --conditions=react-server scripts/dev-login-link.ts",
+    "package:template": "node scripts/package-template.mjs",
+    "verify": "npm run db:validate && npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "dotenv": "^18.0.10",
+    "next": "16.4.6",
+    "pg": "^8.23.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.4"
+    }
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}

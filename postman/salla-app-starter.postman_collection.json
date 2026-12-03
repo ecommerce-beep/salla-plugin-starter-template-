@@ -1,0 +1,122 @@
+{
+  "info": {
+    "name": "salla-app-starter (local)",
+    "description": "Safe example requests for a LOCAL instance. All tokens below are fake. Set `webhook_secret` to the SALLA_WEBHOOK_SECRET of your LOCAL .env.local. Never paste production secrets into a shared collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:3000" },
+    { "key": "webhook_secret", "value": "PASTE_LOCAL_WEBHOOK_SECRET" },
+    { "key": "merchant_id", "value": "1234509876" },
+    { "key": "session_cookie", "value": "salla_app_session=PASTE_FROM_BROWSER" },
+    { "key": "csrf_token", "value": "PASTE_FROM_PAGE" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Signs webhook requests exactly like Salla: hex(HMAC-SHA256(secret, rawBody)).",
+          "if (pm.request.url.getPath().endsWith('/api/salla/webhooks')) {",
+          "  const raw = pm.variables.replaceIn(pm.request.body.raw);",
+          "  const sig = CryptoJS.HmacSHA256(raw, pm.collectionVariables.get('webhook_secret')).toString(CryptoJS.enc.Hex);",
+          "  pm.request.headers.upsert({ key: 'X-Salla-Signature', value: sig });",
+          "  pm.request.headers.upsert({ key: 'X-Salla-Security-Strategy', value: 'Signature' });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{base_url}}/api/health" }
+    },
+    {
+      "name": "Webhooks",
+      "item": [
+        {
+          "name": "app.store.authorize (fake tokens)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/salla/webhooks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"event\":\"app.store.authorize\",\"merchant\":{{merchant_id}},\"created_at\":\"2026-01-01 12:00:00\",\"data\":{\"access_token\":\"ory_at_FAKE_LOCAL_TOKEN_ONLY_1234\",\"refresh_token\":\"ory_rt_FAKE_LOCAL_REFRESH_ONLY_1234\",\"expires\":1209599,\"scope\":\"settings.read offline_access\",\"token_type\":\"bearer\"}}"
+            }
+          }
+        },
+        {
+          "name": "app.settings.updated",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/salla/webhooks",
+            "body": { "mode": "raw", "raw": "{\"event\":\"app.settings.updated\",\"merchant\":{{merchant_id}},\"created_at\":\"2026-01-01 12:05:00\",\"data\":{\"settings\":{\"example\":true}}}" }
+          }
+        },
+        {
+          "name": "order.created (queued job)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/salla/webhooks",
+            "body": { "mode": "raw", "raw": "{\"event\":\"order.created\",\"merchant\":{{merchant_id}},\"created_at\":\"2026-01-01 12:10:00\",\"data\":{\"id\":1001}}" }
+          }
+        },
+        {
+          "name": "app.uninstalled",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/salla/webhooks",
+            "body": { "mode": "raw", "raw": "{\"event\":\"app.uninstalled\",\"merchant\":{{merchant_id}},\"created_at\":\"2026-01-01 13:00:00\",\"data\":{\"refunded\":false}}" }
+          }
+        },
+        {
+          "name": "Invalid signature (expect 401)",
+          "event": [{ "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.request.headers.upsert({ key: 'X-Salla-Signature', value: '0000' });"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{base_url}}/api/salla/webhooks",
+            "body": { "mode": "raw", "raw": "{\"event\":\"app.installed\",\"merchant\":1,\"data\":{}}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dashboard API (needs a session)",
+      "item": [
+        {
+          "name": "Connection status",
+          "request": { "method": "GET", "header": [{ "key": "Cookie", "value": "{{session_cookie}}" }], "url": "{{base_url}}/api/dashboard/status" }
+        },
+        {
+          "name": "Get settings",
+          "request": { "method": "GET", "header": [{ "key": "Cookie", "value": "{{session_cookie}}" }], "url": "{{base_url}}/api/dashboard/settings" }
+        },
+        {
+          "name": "Update settings (CSRF)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Cookie", "value": "{{session_cookie}}" },
+              { "key": "Origin", "value": "{{base_url}}" },
+              { "key": "X-CSRF-Token", "value": "{{csrf_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/dashboard/settings",
+            "body": { "mode": "raw", "raw": "{\"version\":1,\"values\":{\"enabled\":true,\"displayName\":\"My store\",\"notificationEmail\":\"\",\"language\":\"ar\"}}" }
+          }
+        },
+        {
+          "name": "Store info (real Salla API call)",
+          "request": { "method": "GET", "header": [{ "key": "Cookie", "value": "{{session_cookie}}" }], "url": "{{base_url}}/api/dashboard/store-info" }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,215 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Merchants (one row per Salla store that installed the app)
+// ---------------------------------------------------------------------------
+
+enum MerchantStatus {
+  ACTIVE
+  UNINSTALLED
+}
+
+model Merchant {
+  id              String         @id @default(uuid()) @db.Uuid
+  /// Salla's numeric merchant/store id (`merchant` field in webhook envelopes).
+  sallaMerchantId BigInt         @unique @map("salla_merchant_id")
+  status          MerchantStatus @default(ACTIVE)
+  storeName       String?        @map("store_name")
+  storeType       String?        @map("store_type")
+  appScopes       String[]       @default([]) @map("app_scopes")
+  installedAt     DateTime?      @map("installed_at") @db.Timestamptz(6)
+  uninstalledAt   DateTime?      @map("uninstalled_at") @db.Timestamptz(6)
+  /// `created_at` of the newest lifecycle event applied (authorize/uninstall). Guards against out-of-order retries.
+  lastLifecycleEventAt DateTime? @map("last_lifecycle_event_at") @db.Timestamptz(6)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  credential    OAuthCredential?
+  settings      MerchantSettings?
+  webhookEvents WebhookEvent[]
+  jobs          Job[]
+  sessions      DashboardSession[]
+  loginTokens   DashboardLoginToken[]
+
+  @@index([status])
+  @@map("merchants")
+}
+
+// ---------------------------------------------------------------------------
+// OAuth credentials. Tokens are ALWAYS stored encrypted (AES-256-GCM).
+// ---------------------------------------------------------------------------
+
+enum CredentialStatus {
+  ACTIVE
+  /// Refresh failed permanently (e.g. invalid_grant). The merchant must re-authorize the app.
+  REAUTH_REQUIRED
+}
+
+model OAuthCredential {
+  id                     String           @id @default(uuid()) @db.Uuid
+  merchantId             String           @unique @map("merchant_id") @db.Uuid
+  /// Format: v1.<keyId>.<iv>.<tag>.<ciphertext> (see src/server/security/encryption.ts)
+  accessTokenEncrypted   String           @map("access_token_encrypted")
+  refreshTokenEncrypted  String?          @map("refresh_token_encrypted")
+  encryptionKeyId        String           @map("encryption_key_id")
+  tokenType              String           @default("bearer") @map("token_type")
+  scope                  String           @default("")
+  accessTokenExpiresAt   DateTime         @map("access_token_expires_at") @db.Timestamptz(6)
+  status                 CredentialStatus @default(ACTIVE)
+  /// Incremented on every token change; lets callers detect that another process already refreshed.
+  version                Int              @default(1)
+  /// Database-backed lease that serialises refresh-token use across processes/instances.
+  refreshLockOwner       String?          @map("refresh_lock_owner")
+  refreshLockExpiresAt   DateTime?        @map("refresh_lock_expires_at") @db.Timestamptz(6)
+  lastRefreshedAt        DateTime?        @map("last_refreshed_at") @db.Timestamptz(6)
+  refreshFailureCount    Int              @default(0) @map("refresh_failure_count")
+  /// Short, non-sensitive error code only. Never store token material or raw responses here.
+  lastRefreshError       String?          @map("last_refresh_error")
+  createdAt              DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([encryptionKeyId])
+  @@map("oauth_credentials")
+}
+
+// ---------------------------------------------------------------------------
+// Merchant-specific settings
+// ---------------------------------------------------------------------------
+
+model MerchantSettings {
+  id            String   @id @default(uuid()) @db.Uuid
+  merchantId    String   @unique @map("merchant_id") @db.Uuid
+  /// Settings edited in this app's dashboard. Shape validated by src/modules/settings/settings.schema.ts
+  values        Json     @default("{}")
+  /// Latest settings payload received from Salla's `app.settings.updated` event.
+  sallaSettings Json?    @map("salla_settings")
+  version       Int      @default(1)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@map("merchant_settings")
+}
+
+// ---------------------------------------------------------------------------
+// Received webhooks (idempotency + audit trail)
+// ---------------------------------------------------------------------------
+
+enum WebhookEventStatus {
+  /// Fully handled inside the receiving request.
+  PROCESSED
+  /// Accepted durably; a job will do the work.
+  QUEUED
+  /// No handler registered for this event type.
+  IGNORED
+  /// Recorded but skipped (e.g. an older lifecycle event arriving after a newer one).
+  STALE
+}
+
+model WebhookEvent {
+  id              String             @id @default(uuid()) @db.Uuid
+  /// SHA-256 of the raw body (Salla sends no delivery id). Retries carry the same body => same key.
+  deliveryKey     String             @unique @map("delivery_key")
+  eventType       String             @map("event_type")
+  sallaMerchantId BigInt             @map("salla_merchant_id")
+  merchantId      String?            @map("merchant_id") @db.Uuid
+  status          WebhookEventStatus
+  /// Payload with secrets (e.g. OAuth tokens) removed before storage.
+  payload         Json
+  eventCreatedAt  DateTime?          @map("event_created_at") @db.Timestamptz(6)
+  receivedAt      DateTime           @default(now()) @map("received_at") @db.Timestamptz(6)
+  duplicateCount  Int                @default(0) @map("duplicate_count")
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  jobs     Job[]
+
+  @@index([merchantId, receivedAt])
+  @@index([eventType, receivedAt])
+  @@map("webhook_events")
+}
+
+// ---------------------------------------------------------------------------
+// Durable jobs (processed by `npm run worker` or the cron endpoint)
+// ---------------------------------------------------------------------------
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  /// Exhausted retries. Needs manual attention.
+  DEAD
+  CANCELLED
+}
+
+model Job {
+  id             String    @id @default(uuid()) @db.Uuid
+  type           String
+  payload        Json
+  merchantId     String?   @map("merchant_id") @db.Uuid
+  webhookEventId String?   @map("webhook_event_id") @db.Uuid
+  status         JobStatus @default(PENDING)
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5) @map("max_attempts")
+  runAt          DateTime  @default(now()) @map("run_at") @db.Timestamptz(6)
+  lockedBy       String?   @map("locked_by")
+  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(6)
+  lastError      String?   @map("last_error")
+  completedAt    DateTime? @map("completed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant     Merchant?     @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  webhookEvent WebhookEvent? @relation(fields: [webhookEventId], references: [id], onDelete: SetNull)
+
+  @@index([status, runAt])
+  @@index([merchantId, status])
+  @@map("jobs")
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard authentication (server-side sessions; only hashes are stored)
+// ---------------------------------------------------------------------------
+
+model DashboardSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  /// SHA-256 of the random session token kept in the HTTP-only cookie.
+  tokenHash  String    @unique @map("token_hash")
+  merchantId String    @map("merchant_id") @db.Uuid
+  /// How the session was established, e.g. "dev-login-link" or "salla-embedded".
+  method     String
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId])
+  @@index([expiresAt])
+  @@map("dashboard_sessions")
+}
+
+/// One-time login tokens issued from the server CLI (development only).
+model DashboardLoginToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  merchantId String    @map("merchant_id") @db.Uuid
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt     DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@index([merchantId])
+  @@map("dashboard_login_tokens")
+}
